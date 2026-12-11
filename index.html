@@ -310,7 +310,7 @@ if(f.down>0&&f.air)f.body.rotation.x-=dt*14;else if(f.body.rotation.x<-3.14)f.bo
 const q=f.land>0?f.land*1.6:0;f.body.scale.set(1+q*.6,1-q,1+q*.6);
 if(run&&!f.air&&Math.random()<dt*9)part(cube,'#d8c9a0',f.p.clone().add(new V3(rnd(.6),.3,rnd(.6))),.3,{v:new V3(rnd(2),3,rnd(2))})}
 let last=performance.now();
-function loop(now){requestAnimationFrame(loop);if(now-last<15)return;let dt=Math.min(.05,(now-last)/1000);last=now;if(window.travado||window.pausado||document.body.classList.contains('menu'))return;
+function loop(now){requestAnimationFrame(loop);if(now-last<10)return;let dt=Math.min(.05,(now-last)/1000);last=now;if(window.travado||window.pausado||document.body.classList.contains('menu'))return;
 if(stop>0){stop-=dt;dt*=.08}clock+=dt;me.cd-=dt;dcd-=dt;chainT-=dt;comboT-=dt;msgT-=dt;awkT-=dt;
 if(comboT<=0)combo=0;if(hold)m1();
 let run=false;const[mx,mz]=input(),moving=Math.hypot(mx,mz)>.1;
@@ -923,16 +923,28 @@ N.claim=(t,dmg,o)=>{if(N.ok)send({t:'h',v:t.rid,d:dmg,o:{kb:o.kb,up:o.up,down:o.
 
 // ---- jogadores remotos ----
 function glv(f){return[0,1].map(i=>{const g=new T.Group;g.position.set(0,-1.65,0);f.L[i].add(g);['#ff2a00','#ff4d00','#ff7a10','#ff9d18','#ffc830','#fff3a0'].forEach((c,j)=>{const m=new T.Mesh(chamaG,new T.MeshBasicMaterial({color:c,transparent:true,opacity:.7,depthWrite:false,blending:T.AdditiveBlending})),a=j*1.26,r=j<5?.55:0;m.position.set(Math.cos(a)*r,-.4,Math.sin(a)*r);g.add(m)});g.visible=false;return g})}
-function mk(id){const i=N.info[id]||{n:'?',lv:1},f=fighter(new T.Color().setHSL((id*.137)%1,.6,.42),'#F5CD30','#A4BD47',200,{me:1,remote:1,rid:id,name:esc(i.n)+' Nv.'+i.lv});f.tag=tag();f.rt=0;
+function mk(id){const i=N.info[id]||{n:'?',lv:1},f=fighter(new T.Color().setHSL((id*.137)%1,.6,.42),'#F5CD30','#A4BD47',200,{me:1,remote:1,rid:id,name:esc(i.n)+' Nv.'+i.lv});f.tag=tag();f.rt=0;f.netSamples=[];f.netOut={x:0,y:0,z:0,r:0};
 f.sw=sword.clone();f.sw.rotation.order='YXZ';f.sw.visible=false;f.body.add(f.sw);f.tri=tri.clone();f.tri.visible=false;f.body.add(f.tri);f.gl=glv(f);foes.push(f);rem.set(id,f);return f}
 function sai(id){const f=rem.get(id);if(!f)return;rem.delete(id);S.remove(f.g);if(f.bt)S.remove(f.bt);f.tag.remove();const k=foes.indexOf(f);if(k>=0)foes.splice(k,1)}
 const limpa=()=>{for(const id of[...rem.keys()])sai(id)};
 function flameF(f,t){f.g.updateMatrixWorld(true);const up=fwd(f).multiplyScalar(Math.sin(t));up.y=Math.cos(t);for(const l of[2,3]){const p=f.L[l].localToWorld(new V3(0,-2,0));for(let i=0;i<2;i++)part(flameG,FC[Math.random()*4|0],p.clone().add(new V3(rnd(.25),rnd(.25),rnd(.25))),.4+Math.random()*.2,{v:up.clone().multiplyScalar(-(11+Math.random()*5)).add(new V3(rnd(1.5),rnd(1.5),rnd(1.5))),grow:-.8})}}
 function swStep(f,s,dt,run,wind){const sw=f.sw,n=s.a||'';let key='idle',k=13;if(f.stun>0)key='hurt';else if(s.sp){key='spin';k=30}else if(/^s\d$/.test(n)){key=(wind?'w':'')+n;k=wind?26:46}else if(n=='dash')key='dash';else if(f.blk)key='block';else if(f.air)key='air';else if(run)key='run';
 const q=SWP[key],hand=new V3(0,-1.9,0).applyEuler(f.L[0].rotation).add(f.L[0].position),r=sw.rotation,kk=Math.min(1,dt*k);sw.position.lerp(hand.add(new V3(q[3],q[4],q[5])),kk);r.x+=(q[0]-r.x)*kk;r.y+=(q[1]-r.y)*kk;r.z+=(q[2]-r.z)*kk}
-function rstep(f,dt){const s=f.ns;if(!s)return;f.rt+=dt;const p=f.p,k=1-Math.exp(-dt*14);
-if(Math.abs(s.x-p.x)+Math.abs(s.z-p.z)>30)p.set(s.x,s.y,s.z);else{p.x+=(s.x-p.x)*k;p.y+=(s.y-p.y)*k;p.z+=(s.z-p.z)*k}
-let d=s.r-f.g.rotation.y;d=Math.atan2(Math.sin(d),Math.cos(d));f.g.rotation.y+=d*Math.min(1,dt*16);
+// Snapshots chegam pela rede a 30 Hz. O cliente desenha o movimento em todos os
+// frames usando uma pequena janela de interpolação (sem alterar ações/efeitos).
+const NET_INTERP_MS=55;
+function angMix(a,b,t){const d=Math.atan2(Math.sin(b-a),Math.cos(b-a));return a+d*t}
+function netPosition(f,now){const q=f.netSamples,o=f.netOut;if(!q||!q.length)return null;const t=now-NET_INTERP_MS;
+while(q.length>2&&q[1].at<t)q.shift();
+const a=q[0],b=q[1]||a;
+if(t<=a.at||a===b){o.x=a.x;o.y=a.y;o.z=a.z;o.r=a.r;return o}
+if(t<=b.at){const k=Math.max(0,Math.min(1,(t-a.at)/Math.max(1,b.at-a.at)));o.x=a.x+(b.x-a.x)*k;o.y=a.y+(b.y-a.y)*k;o.z=a.z+(b.z-a.z)*k;o.r=angMix(a.r,b.r,k);return o}
+// Pequena extrapolação para absorver jitter/perda isolada de pacote; limitada a 45 ms.
+const prev=q.length>1?q[q.length-2]:a,last=q[q.length-1],span=Math.max(1,last.at-prev.at),extra=Math.max(0,Math.min(45,t-last.at));
+const k=extra/span;o.x=last.x+(last.x-prev.x)*k;o.y=last.y+(last.y-prev.y)*k;o.z=last.z+(last.z-prev.z)*k;o.r=angMix(prev.r,last.r,1+k);return o}
+function rstep(f,dt){const s=f.ns;if(!s)return;f.rt+=dt;const p=f.p,np=netPosition(f,performance.now());
+if(np)p.set(np.x,np.y,np.z);else p.set(s.x,s.y,s.z);
+f.g.rotation.y=np?np.r:s.r;
 if(f.nw){f.nw=0;f.hp=s.hp;f.max=s.mx||200;f.rt=s.t||0;f.name=esc((N.info[f.rid]||{n:'?'}).n)+' Nv.'+s.lv}
 f.inv=s.iv?.1:0;f.afk=!!s.af;f.down=s.dn?5:0;f.stun=s.st==2?1:s.st?.4:0;f.air=!!s.ai;if(s.b){if(!f.blk)f.blk=clock}else f.blk=0;
 f.flash-=dt;for(const m of f.mats)m.material.emissive.setScalar(f.flash>0?.8:0);
@@ -968,7 +980,7 @@ function onmsg(m){switch(m.t){
 case'ok':N.ok=1;poke();N.id=m.id;N.tries=0;N.ack=0;N.info={};for(const p of m.ps)N.info[p.id]=p;N.info[m.id]={n:nome(),lv:D.lv};ban('');say('Conectado: '+esc(m.sala.nome)+' ('+(m.ps.length+1)+'/'+m.sala.max+')',3);hud();break;
 case'j':N.info[m.id]=m;say(esc(m.n)+' entrou',2);break;
 case'l':{const i=N.info[m.id];if(i)say(esc(i.n)+' saiu',2);delete N.info[m.id];sai(m.id);break}
-case'w':{for(const id in m.p){const o=m.p[id],novo=!rem.has(+id),f=rem.get(+id)||mk(+id);if(novo||dist2(f.p.x,f.p.z,P.x,P.z)>150||dist2(o.x,o.z,P.x,P.z)>150)f.p.set(o.x,o.y,o.z);f.ns=o;f.nw=1;N.kl[id]=m.p[id].kl}for(const[id,ev]of m.e){const f=rem.get(id);if(f&&f.p.distanceTo(P)<160)try{play(f,ev)}catch(x){}}break}
+case'w':{const recebido=performance.now();for(const id in m.p){const o=m.p[id],novo=!rem.has(+id),f=rem.get(+id)||mk(+id),q=f.netSamples||(f.netSamples=[]),last=q[q.length-1],longe=novo||dist2(f.p.x,f.p.z,P.x,P.z)>150||dist2(o.x,o.z,P.x,P.z)>150;if(longe||(last&&(Math.hypot(o.x-last.x,o.y-last.y,o.z-last.z)>35||recebido-last.at>500))){q.length=0;f.p.set(o.x,o.y,o.z)}q.push({at:recebido,x:o.x,y:o.y,z:o.z,r:o.r});if(q.length>8)q.shift();f.ns=o;f.nw=1;N.kl[id]=m.p[id].kl}for(const[id,ev]of m.e){const f=rem.get(id);if(f&&f.p.distanceTo(P)<160)try{play(f,ev)}catch(x){}}break}
 case'd':dano(m);break;
 case'p':N.ping=Math.round(performance.now()-m.c);break;
 case'reset':dead=0;me.hp=me.max;me.down=0;me.stun=0;me.act=null;N.ack=m.q;nascer();break;
@@ -985,7 +997,7 @@ addEventListener('pagehide',()=>sair(1));
 N.entrar=s=>{sair(1);N.tries=0;conectar(s)};
 function snd(){if(!N.ok)return;const a=me.act,s={x:r1(P.x),y:r1(P.y),z:r1(P.z),r:r2(me.g.rotation.y),a:a?a.name:0,t:a?r2(me.t):0,w:a&&a.at.length?r2(a.at[0]):0,b:me.blk?1:0,ai:me.air?1:0,st:me.stun>0?(me.stun>.8?2:1):0,dn:me.down>0||dead?1:0,rn:N.run?1:0,k:kit,fr:D.fruit||0,hp:Math.ceil(me.hp),mx:me.max,lv:D.lv,iv:me.inv>0?1:0,fl:fly?1:0,ft:r2(ft),bk:r2(bank),sw:swim?1:0,aw:awkT>0?1:0,tr:me.trail>0?1:0,sp:spin>0?1:0,ack:N.ack,af:me.afk?1:0,ia:N.ia};
 if(sail){s.sl=1;s.bx=r1(boat.position.x);s.bz=r1(boat.position.z);s.bq=r2(boat.rotation.y);s.bt=D.bsel}const e=N.ev.splice(0);send(e.length?{t:'u',s,e}:{t:'u',s})}
-setInterval(snd,66);setInterval(()=>{if(N.ok)send({t:'p',c:performance.now()});hud()},2000);
+setInterval(snd,33);setInterval(()=>{if(N.ok)send({t:'p',c:performance.now()});hud()},2000);
 
 // ---- descoberta (somente Firestore: funciona com o index em qualquer lugar) e ping ----
 const pc=new Map();
