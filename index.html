@@ -1103,9 +1103,10 @@ draw=()=>{_openSeaKiloDraw();if(kit==1&&D.fruit=='Kilo'){if(slots[2])slots[2].st
 const _openSeaKiloPhysics=physics;
 physics=(f,dt,run)=>{const r=_openSeaKiloPhysics(f,dt,run);if(f===me){$('kgw').style.display='none';$('m1').style.display=''}return r};
 
-// A loja e a roleta usam qualquer servidor vivo como relógio/API central.
-let openSeaStoreState=null,openSeaStoreTab='Todos',openSeaStoreTimer=0,openSeaStoreBusy=false,openSeaStoreLastPull=0;
-let openSeaSpinState=null,openSeaSpinBusy=false;
+// ===== Temporizadores locais: loja e roleta =====
+// Relógio e cooldowns rodam no aparelho. A rede só é usada para validar uma compra global.
+let openSeaStoreState=null,openSeaStoreTab='Todos',openSeaStoreTimer=0,openSeaStoreBusy=false,openSeaStoreSlotLoading=false;
+let openSeaSpinBusy=false;
 const SHOP_CYCLE=5*60*60*1000,SPIN_CYCLE=2*60*60*1000;
 const moneyFmt=n=>'$'+Number(n||0).toLocaleString('pt-BR');
 const accountToken=()=>{
@@ -1122,7 +1123,7 @@ async function openSeaApiBase(){
     const s=list.find(x=>x.jog<x.max)||list[0];
     if(s&&s.ws)return apiBaseFromWS(s.ws);
   }
-  throw Error('Nenhum servidor global está disponível. Abra um servidor e tente novamente.');
+  throw Error('Nenhum servidor global está disponível.');
 }
 async function openSeaApi(path,body){
   const base=await openSeaApiBase();
@@ -1131,9 +1132,40 @@ async function openSeaApi(path,body){
   if(!r.ok){const e=Error(data.error||('Servidor respondeu '+r.status));e.status=r.status;e.data=data;throw e}
   return data;
 }
-function fmtGlobalTime(ms){try{return new Intl.DateTimeFormat('pt-BR',{timeZone:'America/Sao_Paulo',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).format(new Date(ms))+' BRT'}catch(e){return new Date(ms).toLocaleTimeString('pt-BR',{timeZone:'America/Sao_Paulo'})+' BRT'}}
+function fmtLocalTime(ms){return new Date(ms).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'})+' · LOCAL'}
 function fmtLeft(ms){ms=Math.max(0,ms);const h=Math.floor(ms/3600000),m=Math.floor(ms%3600000/60000),s=Math.floor(ms%60000/1000);return [h,m,s].map(v=>String(v).padStart(2,'0')).join(':')}
 function rarityForFruit(n){const g=FRUIT_RARITY[n]??5;return RARITY_INFO[g]}
+function storeSlotAt(now=Date.now()){return Math.floor(now/SHOP_CYCLE)}
+function shopCacheKey(slot){return 'open_sea_shop_cache_v2_'+slot}
+function spinCacheKey(){return 'open_sea_spin_last_v2_'+accountToken()}
+
+// Reproduz exatamente a distribuição determinística do servidor usando SHA-256 local.
+// Assim o primeiro estoque pode ser mostrado sem esperar por uma consulta remota.
+async function localShopBase(slot){
+  const seed='OPEN-SEA-GLOBAL-SHOP-v1:'+slot;
+  let x=0x9e3779b9;
+  try{
+    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(seed));
+    x=new DataView(digest).getUint32(0,true)||x;
+  }catch(e){
+    // Fallback visual se WebCrypto não estiver disponível; a compra sempre é validada pelo servidor.
+    x=2166136261;for(let i=0;i<seed.length;i++)x=Math.imul(x^seed.charCodeAt(i),16777619)>>>0;x=x||0x9e3779b9;
+  }
+  const rand=()=>{x^=x<<13;x^=x>>>17;x^=x<<5;return(x>>>0)/4294967296};
+  const r=rand();
+  return r<.01?{Kilo:0,Flame:0,Ice:0,Bara:1}
+    :r<.06?{Kilo:0,Flame:0,Ice:1,Bara:0}
+    :r<.26?{Kilo:0,Flame:1,Ice:0,Bara:0}
+    :{Kilo:1,Flame:0,Ice:0,Bara:0};
+}
+function saveLocalStoreCache(){
+  if(!openSeaStoreState?.shop)return;
+  try{localStorage.setItem(shopCacheKey(openSeaStoreState.shop.slot),JSON.stringify({shop:openSeaStoreState.shop,updatedAt:Date.now()}))}catch(e){}
+}
+function loadLocalStoreCache(slot){
+  try{const c=JSON.parse(localStorage.getItem(shopCacheKey(slot))||'null');if(c&&c.shop&&c.shop.slot===slot&&c.shop.stock)return c}catch(e){}
+  return null;
+}
 function storeCard(n){
   const q=Number(openSeaStoreState?.shop?.stock?.[n]||0),g=FRUIT_RARITY[n]??5,rr=RARITY_INFO[g],price=FRUIT_PRICE[n]||INFO[n].price;
   const canBuy=q>0&&D.money>=price&&D.lv>=20;
@@ -1152,7 +1184,7 @@ function storeCategories(){
   const count=t=>all.filter(n=>t==='Todos'||t===INFO[n].type||(t.startsWith('Grau ')&&Number(t.slice(5))===(FRUIT_RARITY[n]??5))).length;
   const side=tabs.map(t=>`<button class="inv-category ${openSeaStoreTab===t?'active':''}" data-store-tab="${t}"><span>${t}</span><b>${count(t)}</b></button>`).join('');
   const cards=list.length?`<div class="inv-grid">${list.map(storeCard).join('')}</div>`:`<div class="inv-empty"><span>☠</span><b>Nenhuma fruta neste grau</b><small>Novas frutas poderão ocupar este grau em atualizações futuras.</small></div>`;
-  return `<div class="store-globalbar"><div><small>HORÁRIO DE BRASÍLIA · BRT</small><b id="store-global-time">--:--:-- BRT</b></div><div><small>PRÓXIMO ESTOQUE EM</small><b id="store-countdown">--:--:--</b></div></div><div class="inv-layout"><nav class="inv-sidebar">${side}</nav><div class="inv-main"><div class="inv-main-head"><b>${openSeaStoreTab==='Todos'?'Frutas disponíveis':openSeaStoreTab}</b><small>${list.length} ${list.length===1?'fruta':'frutas'}</small></div>${cards}</div></div><p class="store-foot">A loja é compartilhada por todos os servidores. Só há uma unidade por ciclo de 5 horas; graus 0, 1 e 2 aparecem muito menos que o grau 3.</p>`;
+  return `<div class="store-globalbar"><div><small>RELÓGIO DO APARELHO</small><b id="store-global-time">--:--:-- · LOCAL</b></div><div><small>PRÓXIMO ESTOQUE EM</small><b id="store-countdown">--:--:--</b></div></div><div class="inv-layout"><nav class="inv-sidebar">${side}</nav><div class="inv-main"><div class="inv-main-head"><b>${openSeaStoreTab==='Todos'?'Frutas disponíveis':openSeaStoreTab}</b><small>${list.length} ${list.length===1?'fruta':'frutas'}</small></div>${cards}</div></div><p class="store-foot">Relógio e prévia de estoque calculados localmente, sem conexão ao abrir a loja. A compra é a única ação que consulta o servidor; se outro jogador comprar primeiro, a unidade será marcada como esgotada.</p>`;
 }
 function renderStore(){
   panel('Mercado de frutas',storeCategories());
@@ -1167,78 +1199,88 @@ function renderStore(){
     openSeaStoreBusy=true;b.disabled=true;b.textContent='Comprando…';
     try{
       const result=await openSeaApi('/api/shop/buy',{fruit:n});
-      D.money-=c;give(n);openSeaStoreState.shop.stock=result.stock;save();say(n+' comprada e guardada no inventário!',2.5);renderStore();
+      D.money-=c;give(n);
+      if(result.stock)openSeaStoreState.shop.stock=result.stock;
+      saveLocalStoreCache();
+      say(n+' comprada e guardada no inventário!',2.5);renderStore();
     }catch(e){
-      say(e.data&&e.data.error?e.data.error:e.message,3);
-      try{openSeaStoreState=await openSeaApi('/api/state')}catch(x){}
-      renderStore();
+      if(e.data&&e.data.stock){openSeaStoreState.shop.stock=e.data.stock;saveLocalStoreCache()}
+      say(e.data&&e.data.error?e.data.error:e.message,3);renderStore();
     }finally{openSeaStoreBusy=false}
   });
   if(openSeaStoreTimer)clearInterval(openSeaStoreTimer);
-  openSeaStoreLastPull=Date.now();
-  openSeaStoreTimer=setInterval(async()=>{
-    if($('panel').style.display==='none'||!$('panel').classList.contains('store-panel')){clearInterval(openSeaStoreTimer);openSeaStoreTimer=0;return}
-    const now=Date.now();
-    const tm=$('store-global-time'),cd=$('store-countdown');
-    if(tm)tm.textContent=fmtGlobalTime(now);
-    if(cd)cd.textContent=fmtLeft((openSeaStoreState?.shop?.resetAt||now)-now);
-    if(openSeaStoreState&&(now>=openSeaStoreState.shop.resetAt||Date.now()-openSeaStoreLastPull>25000)&&!openSeaStoreBusy){
-      openSeaStoreLastPull=Date.now();
-      try{const old=JSON.stringify(openSeaStoreState.shop.stock);openSeaStoreState=await openSeaApi('/api/state');if(old!==JSON.stringify(openSeaStoreState.shop.stock)||now>=openSeaStoreState.shop.resetAt)renderStore()}catch(e){}
+  const timer=setInterval(async()=>{
+    if($('panel').style.display==='none'||!$('panel').classList.contains('store-panel')){clearInterval(timer);if(openSeaStoreTimer===timer)openSeaStoreTimer=0;return}
+    const now=Date.now(),slot=storeSlotAt(now),tm=$('store-global-time'),cd=$('store-countdown');
+    if(tm)tm.textContent=fmtLocalTime(now);
+    if(cd)cd.textContent=fmtLeft((slot+1)*SHOP_CYCLE-now);
+    if(openSeaStoreState?.shop?.slot!==slot&&!openSeaStoreBusy&&!openSeaStoreSlotLoading){
+      openSeaStoreSlotLoading=true;
+      try{const nextStock=await localShopBase(slot);
+        if($('panel').style.display!=='none'&&$('panel').classList.contains('store-panel')&&storeSlotAt()===slot){
+          openSeaStoreState={ok:true,now:Date.now(),shop:{slot,resetAt:(slot+1)*SHOP_CYCLE,stock:nextStock}};
+          saveLocalStoreCache();renderStore();
+        }
+      }finally{openSeaStoreSlotLoading=false}
     }
   },1000);
+  openSeaStoreTimer=timer;
 }
 shop=async function(){
-  panel('Mercado de frutas','<div class="inv-empty"><span>⌛</span><b>Sincronizando a loja…</b><small>Obtendo o relógio e o estoque global.</small></div>');
-  $('panel').classList.add('inventory-panel','store-panel');
-  try{openSeaStoreState=await openSeaApi('/api/state');openSeaStoreTab='Todos';renderStore()}
-  catch(e){panel('Mercado de frutas',`<div class="inv-empty"><span>⚓</span><b>Loja global indisponível</b><small>${String(e.message).replace(/[<>&"']/g,'')}</small></div><button id="store-retry">Tentar novamente</button>`);$('panel').classList.add('inventory-panel','store-panel');$('store-retry').onclick=shop}
+  const slot=storeSlotAt(),cached=loadLocalStoreCache(slot);
+  if(cached){openSeaStoreState={ok:true,now:Date.now(),shop:cached.shop}}
+  else{
+    const stock=await localShopBase(slot);
+    openSeaStoreState={ok:true,now:Date.now(),shop:{slot,resetAt:(slot+1)*SHOP_CYCLE,stock}};
+    saveLocalStoreCache();
+  }
+  openSeaStoreTab='Todos';renderStore();
 };
 const shopSpot=spots.find(s=>s.t==='Abrir venda de frutas');if(shopSpot)shopSpot.f=shop;
 
 const spinPrice=()=>Math.min(50000,7500+2500*Math.max(0,Math.floor(Number(D.spins)||0)));
+function localSpinLastAt(){
+  let saved=0;try{saved=Number(localStorage.getItem(spinCacheKey()))||0}catch(e){}
+  let legacy=0;
+  if(!saved&&!Number(D.lastSpinAt)&&D.lastSpinSlot!=null){
+    // Converte o último bloqueio antigo apenas se ele ainda pertencer à janela BRT atual.
+    const now=Date.now(),oldSlot=Math.floor((now+3*60*60*1000)/SPIN_CYCLE);
+    if(Number(D.lastSpinSlot)===oldSlot){legacy=(oldSlot+1)*SPIN_CYCLE-3*60*60*1000-SPIN_CYCLE;}
+    if(legacy>0)try{localStorage.setItem(spinCacheKey(),String(legacy))}catch(e){}
+  }
+  return Math.max(saved,Number(D.lastSpinAt)||0,legacy);
+}
+function setLocalSpinLastAt(at){
+  D.lastSpinAt=at;delete D.lastSpinSlot;
+  try{localStorage.setItem(spinCacheKey(),String(at))}catch(e){}
+  save();
+}
+function rollLocalFruit(){const r=Math.random();return r<.005?'Bara':r<.05?'Ice':r<.25?'Flame':'Kilo'}
 function renderRoulette(){
-  const used=!!(openSeaSpinState&&D.lastSpinSlot===openSeaSpinState.roulette.slot);
-  const can=!!openSeaSpinState&&!used;
-  panel('Roleta de frutas',`<div class="roulette-box"><div class="roulette-orb" id="reel">?</div><h3 id="rname">Uma fruta por janela de 2 horas</h3><div class="roulette-clock"><small>HORÁRIO DE BRASÍLIA · BRT</small><b id="roulette-time">--:--:--</b><small id="roulette-next">Sincronizando limite…</small></div><p>Graus melhores são mais raros: <b>0</b> é o mais raro; <b>5</b> é o mais comum.</p><div class="roulette-odds">Grau 0: 0,5% · Grau 1: 4,5% · Grau 2: 20% · Grau 3: 75%</div><button id="go" class="big" ${can?'':'disabled'}>${used?'Volte na próxima janela':can?'Girar por '+moneyFmt(spinPrice()):'Aguarde o próximo horário'}</button></div>`);
+  panel('Roleta de frutas',`<div class="roulette-box"><div class="roulette-orb" id="reel">?</div><h3 id="rname">Uma fruta a cada 2 horas</h3><div class="roulette-clock"><small>RELÓGIO DO APARELHO · LOCAL</small><b id="roulette-time">--:--:--</b><small id="roulette-next">Calculando seu tempo…</small></div><p>Graus melhores são mais raros: <b>0</b> é o mais raro; <b>5</b> é o mais comum.</p><div class="roulette-odds">Grau 0: 0,5% · Grau 1: 4,5% · Grau 2: 20% · Grau 3: 75%</div><small class="local-timer-note">O limite é salvo neste aparelho e na cópia local da sua conta. Alterar o relógio ou apagar os dados do navegador pode reiniciar o prazo.</small><button id="go" class="big">Girar por ${moneyFmt(spinPrice())}</button></div>`);
   $('panel').classList.add('roulette-panel');
   const update=()=>{
-    const t=Date.now(),tm=$('roulette-time'),n=$('roulette-next'),g=$('go');
-    if(tm)tm.textContent=fmtGlobalTime(t);
-    const u=openSeaSpinState&&D.lastSpinSlot===openSeaSpinState.roulette.slot;
-    const left=u?Math.max(0,(openSeaSpinState?.roulette?.nextAt||t)-t):0;
-    if(n)n.textContent=u?'Próximo giro em '+fmtLeft(left):'Seu giro desta janela está disponível';
-    if(g&&!openSeaSpinBusy){g.disabled=!!u;g.textContent=u?'Giro já utilizado':'Girar por '+moneyFmt(spinPrice())}
+    const t=Date.now(),tm=$('roulette-time'),n=$('roulette-next'),g=$('go'),last=localSpinLastAt(),nextAt=last?last+SPIN_CYCLE:0,left=Math.max(0,nextAt-t),used=left>0;
+    if(tm)tm.textContent=fmtLocalTime(t);
+    if(n)n.textContent=used?'Próximo giro disponível em '+fmtLeft(left):'Seu giro está disponível';
+    if(g&&!openSeaSpinBusy){g.disabled=used;g.textContent=used?'Aguarde '+fmtLeft(left):'Girar por '+moneyFmt(spinPrice())}
   };
   update();
   const timer=setInterval(()=>{if($('panel').style.display==='none'||!$('panel').classList.contains('roulette-panel')){clearInterval(timer);return}update()},1000);
-  $('go').onclick=async()=>{
+  $('go').onclick=()=>{
     if(openSeaSpinBusy)return;
-    const slot=openSeaSpinState?.roulette?.slot;
-    if(slot==null)return say('Relógio global não sincronizado');
-    if(D.lastSpinSlot===slot)return say('Você já girou nesta janela de 2 horas');
+    const now=Date.now(),last=localSpinLastAt(),left=last+SPIN_CYCLE-now;
+    if(last&&left>0)return say('Aguarde '+fmtLeft(left)+' para roletar novamente');
     const cost=spinPrice();if(D.lv<20)return say('Só dá para roletar a partir do nível 20');if(D.money<cost)return say('Dinheiro insuficiente');
     openSeaSpinBusy=true;$('go').disabled=true;$('go').textContent='Girando…';
-    try{
-      let pending=null;try{pending=JSON.parse(localStorage.getItem('mar_spin_pending')||'null')}catch(e){}
-      if(!pending||pending.slot!==slot){pending={slot,requestId:(crypto.randomUUID?crypto.randomUUID():String(Date.now())+Math.random()).replace(/-/g,'')};localStorage.setItem('mar_spin_pending',JSON.stringify(pending))}
-      const result=await openSeaApi('/api/roulette',{player:accountToken(),requestId:pending.requestId});
-      if(D.lastSpinSlot!==result.slot){D.money-=cost;D.spins=(Number(D.spins)||0)+1;give(result.fruit);D.lastSpinSlot=result.slot;save()}
-      localStorage.removeItem('mar_spin_pending');openSeaSpinState={...openSeaSpinState,roulette:{slot:result.slot,nextAt:result.nextAt}};
-      const rr=$('reel');if(rr){rr.innerHTML=pic(result.fruit,'win');rr.style.setProperty('--c',FR[result.fruit])}const rn=$('rname');if(rn)rn.textContent='Você ganhou: '+result.fruit+' · '+gradeLabel(result.fruit);
-      say('Você ganhou '+result.fruit+'! A fruta está no inventário.',3);
-    }catch(e){
-      if(e.data&&e.data.used&&Number.isFinite(Number(e.data.slot))){D.lastSpinSlot=Number(e.data.slot);save();if(openSeaSpinState)openSeaSpinState.roulette={slot:Number(e.data.slot),nextAt:Number(e.data.nextAt)||openSeaSpinState.roulette.nextAt}}
-      say(e.message,3);try{openSeaSpinState=await openSeaApi('/api/state')}catch(x){}
-    }
-    finally{openSeaSpinBusy=false;renderRoulette()}
+    const won=rollLocalFruit();D.money-=cost;D.spins=(Number(D.spins)||0)+1;give(won);setLocalSpinLastAt(now);
+    let i=0;const k=Object.keys(FR);
+    const tick=()=>{const end=++i>=22,n=end?won:k[i%k.length],r=$('reel');if(r){r.innerHTML=pic(n,end?'win':'');r.style.setProperty('--c',FR[n])}const rn=$('rname');if(rn)rn.textContent=end?'Você ganhou: '+n+' · '+gradeLabel(n):n;sfx(300+i*20,.05);if(!end)return setTimeout(tick,50+i*i*.6);
+      openSeaSpinBusy=false;update();say('Você ganhou '+won+'! A fruta está no inventário.',3)
+    };tick();
   };
 }
-roulette=async function(){
-  panel('Roleta de frutas','<div class="inv-empty"><span>⌛</span><b>Sincronizando roleta…</b><small>O limite é compartilhado entre os servidores.</small></div>');
-  try{const state=await openSeaApi('/api/state');openSeaSpinState=state;renderRoulette()}
-  catch(e){panel('Roleta de frutas',`<div class="inv-empty"><span>⚓</span><b>Roleta global indisponível</b><small>${String(e.message).replace(/[<>&"']/g,'')}</small></div><button id="spin-retry">Tentar novamente</button>`);$('panel').classList.add('roulette-panel');$('spin-retry').onclick=roulette}
-};
+roulette=function(){renderRoulette()};
 const spinSpot=spots.find(s=>s.t==='Abrir roleta');if(spinSpot)spinSpot.f=roulette;
 
 // Raridade também aparece no inventário, mantendo o mesmo layout que já foi aprovado.
@@ -1277,6 +1319,7 @@ document.head.insertAdjacentHTML('beforeend',`<style>
 .roulette-orb{width:132px;height:132px;display:grid;place-items:center;border-radius:50%;background:radial-gradient(circle at 35% 25%,#52617a,#111a2a 70%);border:5px solid #c79c4f;box-shadow:0 0 22px #dfb55a55;font:42px 'Pirata One',serif;color:#ffe29a;overflow:hidden}
 .roulette-orb img{width:94px;height:94px;image-rendering:pixelated;object-fit:contain}
 .roulette-box h3{color:#ffdc82;font:23px 'Pirata One',serif}.roulette-clock{display:grid;gap:2px;padding:8px 18px;background:#18283a;border:1px solid #627b91;border-radius:8px}.roulette-clock small{font-size:11px;color:#b9cfe0}.roulette-clock b{font-size:22px;color:#ffdc82;font-variant-numeric:tabular-nums}.roulette-box p{font-size:14px;color:#e3d6c2}.roulette-odds{font-size:13px;color:#c9b58d}
+.local-timer-note{display:block;max-width:560px;margin:8px auto 12px;color:#bfc7d5;font-size:12px;line-height:1.35;text-align:center}
 @media(max-width:540px){#panel.roulette-panel{height:88vh;width:94vw}#panel.roulette-panel .roulette-orb{width:118px;height:118px}#panel.roulette-panel .roulette-orb img{width:84px;height:84px}#panel.store-panel{height:90vh}.store-globalbar{padding:6px 8px}.store-globalbar b{font-size:16px}#panel.store-panel .store-buy{min-width:68px;padding:5px;font-size:12px}}
 </style>`);
 
